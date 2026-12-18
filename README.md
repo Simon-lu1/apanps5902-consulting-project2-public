@@ -52,4 +52,5 @@ Team: Fan Yang, Qingchuan Lu
 ## Contributors
 
 - **Parts 1-3:** [Fan Yang](https://github.com/yang200347) and [Qingchuan Lu](https://github.com/Simon-lu1) (joint team work)
+- **Part 4:** [Qingchuan Lu](https://github.com/Simon-lu1)
 - **Part 5:** [Qingchuan Lu](https://github.com/Simon-lu1) and [Fan Yang](https://github.com/yang200347)
