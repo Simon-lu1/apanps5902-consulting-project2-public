@@ -1,0 +1,394 @@
+---
+title: "Medication Adherence Report"
+author: "Fan Yang, Qingchuan Lu"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE)
+```
+
+```{r seed}
+set.seed(41)
+```
+
+```{r libraries}
+library(data.table)
+library(DT)
+library(broom)
+```
+
+```{r constants}
+one.year <- 365
+two.weeks <- 14
+meds <- c(ace = "ACE Inhibitors", bb = "Beta Blockers", statin = "Statins")
+covariates <- "age + gender + region + diabetes + baseline.condition"
+```
+
+```{r functions}
+round.numerics <- function(x, digits){
+  if(is.numeric(x)){
+    x <- round(x = x, digits = digits)
+  }
+  return(x)
+}
+
+show.table <- function(dat, digits = 3){
+  datatable(as.data.table(dat)[, lapply(.SD, round.numerics, digits)],
+            rownames = FALSE, options = list(dom = "t"))
+}
+
+# Share of the window [start, end) on which each patient possessed the medication.
+window.adherence <- function(ids, med, start, end){
+  adherence[id %in% ids,
+            .(adherence = sum(pmax(0, pmin(t2, end) - pmax(t1, start)) * get(med)) / (end - start)),
+            by = id]
+}
+
+# 1 if the patient filled the medication in a record starting before day 14.
+initiated.early <- function(med){
+  adherence[, .(initiated = as.integer(any(t1 < two.weeks & get(med) == 1))), by = id]
+}
+
+# First continuous episode on the medication: it starts at the first record with
+# the medication and ends at the first later record without it (or end of follow-up).
+first.episode <- function(med){
+  adherence[, {
+    start <- t1[get(med) == 1][1]
+    end <- t1[get(med) == 0 & t1 > start][1]
+    .(start = start, duration = fifelse(is.na(end), max(t2), end) - start)
+  }, by = id][!is.na(start)]
+}
+
+term.labels <- c("(Intercept)" = "Intercept",
+                 "age" = "Age (per year)",
+                 "genderMale" = "Male (vs. Female)",
+                 "genderOther" = "Other gender (vs. Female)",
+                 "regionNortheast" = "Northeast (vs. Midwest)",
+                 "regionSouth" = "South (vs. Midwest)",
+                 "regionWest" = "West (vs. Midwest)",
+                 "diabetes" = "Diabetes",
+                 "baseline.conditionmoderate symptoms or light procedure" = "Moderate symptoms or light procedure (vs. major event)",
+                 "initiated" = "Filled within 2 weeks")
+
+# Coefficients with 95% confidence intervals; odds ratios for logistic models.
+model.table <- function(outcome, dat, logistic = FALSE, inputs = covariates){
+  the.formula <- as.formula(paste(outcome, "~", inputs))
+  mod <- if(logistic) glm(the.formula, family = binomial, data = dat) else lm(the.formula, data = dat)
+  res <- as.data.table(tidy(mod, conf.int = TRUE, exponentiate = logistic))
+  res[, .(Variable = term.labels[term], Estimate = estimate, CI.Lower = conf.low, CI.Upper = conf.high,
+          p.value = format.pval(p.value, digits = 3, eps = 0.001))]
+}
+
+summarize.days <- function(x){
+  data.table(Mean = mean(x), Median = median(x), SD = sd(x), Patients = length(x))
+}
+```
+
+```{r load_data}
+# Look for the CSV files next to this file, in data/, or in ../data/,
+# so the code runs whichever folder the data were saved in.
+data.dir <- c(".", "data", "../data")
+data.dir <- data.dir[file.exists(file.path(data.dir, "adherence.csv"))][1]
+if(is.na(data.dir)) stop("Cannot find adherence.csv. Put the CSV files in the same folder as this file.")
+adherence <- fread(file.path(data.dir, "adherence.csv"))
+baseline <- fread(file.path(data.dir, "baseline measurements.csv"))
+```
+
+```{r explore_data, eval = FALSE}
+summary(adherence)
+summary(baseline)
+```
+
+
+```{r clean_data}
+setorder(adherence, id, t1)
+followup <- adherence[, .(followup = max(t2)), by = id]
+ids.one.year <- followup[followup >= one.year, id]
+```
+
+# Instructions {.tabset}
+
+## Overview
+
+Your new client is a health insurance company.  After a lengthy review of their business, the insurance company has decided to prioritize improvements in medication adherence.  For our initial work, we will focus on patients with heart disease and how well they take their medications.
+
+Your team has received some modest training from a physician.  Here are the basic facts you need to know.  Heart disease is one of the most pervasive health problems, especially for older patients.  The initial diagnosis typically occurs too late.  Most patients only become aware that they have heart disease after experiencing an acute episode.  This can be limited to moderate symptoms, which might be treated by either medications or a light procedure.  In more severe cases, the patient might suffer a major event such as a myocardial infarction (heart attack) or need a significant surgical operation.  Whether minor or major, these events often include a hospitalization.  After the initial diagnosis, patients are typically prescribed a range of medications.  Three primary therapies include ACE inhibitors, beta blockers, and statins.
+
+The insurance company has helpfully compiled data on a large number of patients.  They have included a number of important clinical factors about their baseline conditions.  Then, starting from the time of their initial diagnoses of heart disease, the patients were tracked based upon which medications were filled at the pharmacy.  The medication records are presented in the form of panel data.  A single patient's records are linked by a unique identifier.  The time measurements represent the number of days since baseline.  Prescriptions are typically filled for 30 or 90 days of medications.  For this study, you may assume that the patients qualified for our study and reasonably could have been expected to be prescribed all of the medicines we are tracking.
+
+In this project, you will develop an approach to working with the information. The client company has provided a list of questions they would like to address. In addition to building the report, our team would also like you to perform some independent investigation and present recommendations for the client. We also want you to identify opportunities for further work with this client.
+
+## Part 2:  Adherence Report {.tabset}
+
+
+### Q1 {.tabset}
+
+A patient's **length of follow-up** is the amount of time after diagnosis for which they were under observation (with records in the data).  What was the median length of follow-up time?  What percentage of the patients had at least 1 year (365 days) of records?
+
+```{r q1}
+q1 <- followup[, .(Patients = .N, Median.Followup.Days = median(followup),
+                   Pct.At.Least.One.Year = 100 * mean(followup >= one.year))]
+show.table(q1, digits = 1)
+```
+
+**Answer:** The median length of follow-up was **`r q1$Median.Followup.Days` days**, and **`r sprintf("%.1f", q1$Pct.At.Least.One.Year)`%** of the patients had at least one year of records.
+
+
+### Q2
+
+For patients with at least 1 year (365 days) of follow-up, their **one-year adherence** to a medication is the proportion of days in the first year after diagnosis during which the medication was possessed.  For each medication, what was the average one-year adherence of the patients?  Use only the patients with at least 1 year of follow-up records.
+
+```{r q2}
+one.year.adherence <- lapply(names(meds), window.adherence, ids = ids.one.year, start = 0, end = one.year)
+names(one.year.adherence) <- names(meds)
+
+q2 <- sapply(one.year.adherence, function(x) mean(x$adherence))
+show.table(data.table(Medication = meds, Mean.One.Year.Adherence = q2))
+```
+
+**Answer:** In the first year, patients possessed their statins on **`r sprintf("%.1f", 100 * q2[["statin"]])`%** of days, beta blockers on **`r sprintf("%.1f", 100 * q2[["bb"]])`%**, and ACE inhibitors on only **`r sprintf("%.1f", 100 * q2[["ace"]])`%**.  ACE inhibitors have the most room for improvement.
+
+### Q3
+
+For ace inhibitors, beta blockers, and statins, we are interested in the number of these medications that patients take at the same time.  During the first year (365 days), how frequently are the patients taking 0, 1, 2, or all 3 medications?
+
+Only perform this calculation among patients with at least one year of follow-up.  Create a table that shows the percentage for each number of medications taken.
+
+
+```{r q3}
+q3 <- adherence[id %in% ids.one.year,
+                .(Days = sum(pmax(0, pmin(t2, one.year) - t1))),
+                keyby = .(Number.of.Medications = ace + bb + statin)]
+q3[, Percentage := 100 * Days / sum(Days)]
+show.table(q3[, .(Number.of.Medications, Percentage)], digits = 1)
+```
+
+**Answer:** Patients were taking all 3 medications on **`r sprintf("%.1f", q3[Number.of.Medications == 3, Percentage])`%** of days in the first year, and none of them on `r sprintf("%.1f", q3[Number.of.Medications == 0, Percentage])`% of days.  On the remaining days they were missing at least one of the three recommended therapies.
+
+### Q4 {.tabset}
+
+What is the impact of diabetes, age, gender, region, and baseline condition on the one-year adherence to each medication?  Use only the patients with at least 1 year (365 days) of follow-up records.  Fit separate linear regression models for each medicine.  Then briefly comment on the results.
+
+```{r one.year.adherence.model.dat}
+q4.models <- lapply(one.year.adherence, function(x) model.table("adherence", merge(x, baseline, by = "id")))
+```
+
+#### ACE Inhibitors
+
+```{r q4_ace}
+show.table(q4.models$ace)
+```
+
+#### Beta Blockers
+
+```{r q4_bb}
+show.table(q4.models$bb)
+```
+
+#### Statins
+
+```{r q4_statin}
+show.table(q4.models$statin)
+```
+
+#### Comments
+
+The same pattern holds for all three medicines, so the baseline factors work in a consistent direction:
+
+* **Baseline condition** has the largest effect.  Patients who started with moderate symptoms or a light procedure have lower one-year adherence than patients who had a major heart attack or operation: about 12.3 percentage points lower for ACE inhibitors, 9.4 for beta blockers, and 6.7 for statins.  A milder first event may make patients feel less urgency to keep taking their medicines.
+* **Age** lowers adherence.  Each additional year of age reduces adherence by about 0.2 to 0.5 percentage points, so a patient 10 years older is expected to be 2.5 to 5 points less adherent.
+* **Diabetes** raises adherence by about 2.5 to 4.7 points, possibly because these patients are already used to managing a daily medication routine.
+* **Gender**: men are 1.3 to 2.9 points less adherent than women.  The "Other" category is not significantly different from women, though it contains few patients.
+* **Region**: the Northeast and West are slightly more adherent than the Midwest (about 0.7 to 2.9 points); the South is not significantly different.
+* The models explain only a small share of the variation in adherence (R-squared below 0.1), so most of the differences between patients come from factors not captured in the baseline data.
+
+
+### Q5
+
+For each medicine, what percentage of the patients filled a prescription in the first two weeks (before day t1 = 14) after their initial diagnoses?  Use data from all of the patients for this analysis, classifying each one as filling or not filling the prescription during this period.
+
+```{r q5}
+initiated <- lapply(names(meds), initiated.early)
+names(initiated) <- names(meds)
+
+q5 <- sapply(initiated, function(x) 100 * mean(x$initiated))
+show.table(data.table(Medication = meds, Pct.Filled.In.Two.Weeks = q5), digits = 1)
+```
+
+**Answer:** Within two weeks of diagnosis, **`r sprintf("%.1f", q5[["statin"]])`%** of patients filled a statin, **`r sprintf("%.1f", q5[["bb"]])`%** a beta blocker, and **`r sprintf("%.1f", q5[["ace"]])`%** an ACE inhibitor.
+
+### Q6 {.tabset}
+
+Now let's compare those who filled a prescription for a statin in the first two weeks (before day t1 = 14) after diagnosis to those who did not.  Do these two groups have different baseline covariates?  Compare the groups based on their ages.  Then compare the distribution of baseline conditions in the two groups. For continuous variables, compare their means using a t-test.  For the categorical variables, compare their distributions using a chi-squared test of independence.
+
+#### Age
+
+```{r q6_age}
+statin.groups <- merge(initiated$statin, baseline, by = "id")
+statin.groups[, group := fifelse(initiated == 1, "Statin Filled", "Statin Not Filled")]
+
+q6.age <- statin.groups[, .(Mean.Age = mean(age), Patients = .N), keyby = group]
+age.test <- t.test(age ~ group, data = statin.groups)
+show.table(q6.age, digits = 2)
+```
+
+**Answer:** Patients who filled a statin within two weeks were younger on average (**`r round(q6.age[group == "Statin Filled", Mean.Age], 2)`** vs. **`r round(q6.age[group == "Statin Not Filled", Mean.Age], 2)`** years; t-test p-value `r format.pval(age.test$p.value, digits = 3, eps = 0.001)`).
+
+#### Baseline Conditions
+
+```{r q6_baseline.condition}
+condition.counts <- statin.groups[, table(group, baseline.condition)]
+condition.pct <- 100 * prop.table(condition.counts, margin = 1)
+condition.test <- chisq.test(condition.counts)
+show.table(data.table(Group = rownames(condition.pct), as.data.frame.matrix(condition.pct)), digits = 2)
+```
+
+**Answer:** The baseline conditions differ between the groups (chi-squared p-value `r format.pval(condition.test$p.value, digits = 3, eps = 0.001)`).  Among patients who filled a statin within two weeks, `r sprintf("%.1f", condition.pct["Statin Filled", "Major heart attack or operation"])`% had a major heart attack or operation, compared with `r sprintf("%.1f", condition.pct["Statin Not Filled", "Major heart attack or operation"])`% of those who did not.  Patients with milder first events are slower to start statins.
+
+### Q7 {.tabset}
+
+How do the variables of age, gender, region, diabetes, and baseline condition impact the likelihood of initiating a medication within 14 days (before day t1 = 14)?  For each medicine, fit a logistic regression model and comment on the odds ratios.  Use data from all of the patients for this analysis.
+
+```{r q7}
+q7.models <- lapply(initiated, function(x) model.table("initiated", merge(x, baseline, by = "id"), logistic = TRUE))
+```
+
+#### ACE Inhibitors
+
+```{r q7_ace}
+show.table(q7.models$ace)
+```
+
+#### Beta Blockers
+
+```{r q7_bb}
+show.table(q7.models$bb)
+```
+
+#### Statins
+
+```{r q7_statins}
+show.table(q7.models$statin)
+```
+
+#### Comments
+
+The estimates above are odds ratios.  The factors that predict early initiation are the same ones that predict one-year adherence in Q4:
+
+* **Baseline condition** is again the strongest factor.  Patients with moderate symptoms or a light procedure have roughly 36% to 44% lower odds of filling within two weeks (odds ratios of 0.56 to 0.64).
+* **Age**: each additional year lowers the odds of early initiation by about 1.7% to 2.2% (odds ratios of 0.978 to 0.983).  Over 10 years this compounds to roughly 16% to 20% lower odds.
+* **Diabetes** increases the odds of early initiation by 16% to 28%.
+* **Gender**: men have 7% to 12% lower odds than women.  "Other" is not significantly different.
+* **Region**: the Northeast and West have modestly higher odds than the Midwest; the South is not significantly different.
+
+Older patients, men, patients without diabetes, and patients with milder first events are the groups least likely to start their medicines promptly.
+
+### Q8 {.tabset}
+
+For patients who did fill their prescriptions within 2 weeks (before day t1 = 14), how long does it typically take to fill that first prescription after the initial diagnosis?  For each medicine, provide the mean, median, and standard deviation in units of days.
+
+```{r q8}
+episodes <- lapply(names(meds), first.episode)
+names(episodes) <- names(meds)
+
+q8 <- lapply(episodes, function(x) summarize.days(x[start < two.weeks, start]))
+```
+
+**Answer:** Among patients who filled within two weeks, the first fill happened quickly: about **`r sprintf("%.1f", q8$ace$Mean)` to `r sprintf("%.1f", q8$statin$Mean)` days** after diagnosis on average, with a median of `r q8$ace$Median` days (at least half filled on the day of diagnosis).
+
+#### ACE Inhibitors
+
+```{r q8_ace}
+show.table(q8$ace, digits = 2)
+```
+
+
+#### Beta Blockers
+
+```{r q8_bb}
+show.table(q8$bb, digits = 2)
+```
+
+
+#### Statins
+
+```{r q8_statin}
+show.table(q8$statin, digits = 2)
+```
+
+### Q9 {.tabset}
+
+How does filling a prescription in the first two weeks impact adherence?  If we want to see that a medicine is working, we need to start the observation after the patient has had a chance to fill the prescription.  To answer this question, we will follow a number of steps:
+
+1.  Identify which patients filled a prescription in the first two weeks.  You can call this variable **initiated** with binary values (1 for yes, 0 for no).
+
+2.  Then, for each patient with at least 379 days of followup, measure the one-year adherence rate (see Question 2) **starting at two weeks after the initial diagnosis**.  This interval will begin at day 14 and last for 365 days.
+
+3.  Fit a linear regression model of this one-year adherence including the baseline covariates (age, gender, region, diabetes, baseline condition) and an indicator of whether this patient filled a prescription for the medicine in the first two weeks.
+
+Perform this analysis for each medicine and comment on the results.
+
+```{r q9}
+ids.379.days <- followup[followup >= one.year + two.weeks, id]
+
+q9.models <- lapply(names(meds), function(med){
+  dat <- window.adherence(ids.379.days, med, start = two.weeks, end = two.weeks + one.year)
+  dat <- merge(merge(dat, initiated[[med]], by = "id"), baseline, by = "id")
+  model.table("adherence", dat, inputs = paste(covariates, "+ initiated"))
+})
+names(q9.models) <- names(meds)
+```
+
+#### ACE Inhibitors
+
+```{r q9_ace}
+show.table(q9.models$ace)
+```
+
+#### Beta Blockers
+
+```{r q9_bb}
+show.table(q9.models$bb)
+```
+
+#### Statins
+
+```{r q9_statin}
+show.table(q9.models$statin)
+```
+
+#### Comments
+
+Filling a prescription within the first two weeks is by far the strongest predictor of adherence over the following year.  After adjusting for the baseline covariates, patients who initiated early had higher adherence over days 14 to 379 by about 19.3 percentage points for ACE inhibitors, 20.0 for beta blockers, and 16.2 for statins.  These effects are several times larger than any baseline factor.  The baseline covariates keep the same directions as in Q4.
+
+This is an association, not proof of a causal effect: patients who are motivated to fill quickly may also be the ones who keep filling.  Even so, early initiation is a practical early-warning signal.  A patient who has not filled a prescription within two weeks of diagnosis can be identified right away and targeted with outreach, such as pharmacist calls, reminders, or help with refills, before poor adherence becomes established.
+
+
+### Q10 {.tabset}
+
+Once a patient starts a medication, how long do they continuously have a filled prescription?  For each patient who filled a medication, start with the first filled prescription and count the duration of days until a gap occurs or follow-up ends.  (Hint: The first duration begins the first time ace = 1. The first duration ends at the first time ace = 0 after this point. Each patient will have 1 calculated duration if they filled a prescription and 0 otherwise.)  Then provide the mean, median, and standard deviation for these durations.  Do this separately for each medicine.
+
+```{r q10}
+q10 <- lapply(episodes, function(x) summarize.days(x$duration))
+```
+
+**Answer:** The first continuous period on a medication is short.  The median is **`r q10$ace$Median` days** for ACE inhibitors, **`r q10$bb$Median` days** for beta blockers, and **`r q10$statin$Median` days** for statins, which is about one to three prescription fills.  The means are much higher (`r round(q10$ace$Mean)` to `r round(q10$statin$Mean)` days) because a smaller group of patients stays on their medication for years.  Many patients have their first gap after only one or two fills.
+
+#### ACE Inhibitors
+
+```{r q10_ace}
+show.table(q10$ace, digits = 2)
+```
+
+#### Beta Blockers
+```{r q10_bb}
+show.table(q10$bb, digits = 2)
+```
+
+#### Statins
+```{r q10_statin}
+show.table(q10$statin, digits = 2)
+```
+
+

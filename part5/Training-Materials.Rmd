@@ -1,0 +1,136 @@
+---
+title: "Medication Adherence: Training Material"
+author: "Qingchuan Lu, Fan Yang"
+output: html_document
+---
+
+```{r setup,include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+```{r seed,include=FALSE}
+set.seed(41)
+```
+
+```{r libraries,include=FALSE}
+library(data.table)
+library(DT)
+```
+
+```{r constants,include=FALSE}
+one.year <- 365
+two.weeks <- 14
+example.id <- "KQ68Ubs0yMY5ID5a"
+```
+
+```{r functions,include=FALSE}
+show.table <- function(x, digits = 3){
+  x <- copy(x)
+  num <- names(x)[sapply(x, is.numeric)]
+  x[, (num) := lapply(.SD, round, digits), .SDcols = num]
+  datatable(x, rownames = FALSE, options = list(dom = "t", ordering = FALSE))
+}
+
+window.adherence <- function(ids, med, start, end){
+  adherence[id %in% ids,
+    .(adherence = sum(pmax(0, pmin(t2, end) - pmax(t1, start)) * get(med)) /
+        (end - start)), by = id]
+}
+
+initiated.early <- function(med){
+  adherence[, .(initiated = as.integer(any(t1 < two.weeks & get(med) == 1))), by = id]
+}
+
+first.episode <- function(med){
+  runs <- adherence[, .(on = get(med)[1], start = min(t1), end = max(t2)),
+                    by = .(id, run = rleid(get(med)))]
+  runs[on == 1, .SD[1], by = id][, .(id, duration = end - start)]
+}
+```
+
+```{r load_data,include=FALSE}
+data.dir <- c(".", "data", "../data")
+data.dir <- data.dir[file.exists(file.path(data.dir, "adherence.csv"))][1]
+if(is.na(data.dir)) stop("Cannot find adherence.csv. Put both CSV files in the same folder as this report or in a data folder.")
+
+adherence <- fread(file.path(data.dir, "adherence.csv"))
+baseline <- fread(file.path(data.dir, "baseline measurements.csv"))
+```
+
+```{r explore_data,eval=FALSE,include=FALSE}
+str(adherence)
+summary(baseline)
+```
+
+```{r clean_data,include=FALSE}
+setorder(adherence, id, t1)
+followup <- adherence[, .(followup = max(t2)), by = id]
+ids.one.year <- followup[followup >= one.year, id]
+```
+
+## Introduction
+
+This training material explains three common challenges when working with medication adherence data. The `adherence.csv` file has multiple rows for each patient, and each row covers a different time period. The following examples show how to calculate medication coverage, identify patients who started medication within 14 days, and measure continuous medication periods using R.
+
+## Challenge 1: Count days, not rows
+
+**Why it is difficult.** Interval lengths are different, so averaging the 0/1 medicine flags across rows gives each row the same weight even when one row represents many more days. Records that cross day 365 also need to be clipped at the end of the one-year window. This technique was used in Q2-Q4 and Q9 of the adherence report.
+
+```{r challenge1}
+example <- adherence[id == example.id][1:5, .(t1, t2, days = t2 - t1, ace)]
+show.table(example)
+
+correct <- window.adherence(ids.one.year, "ace", 0, one.year)[, mean(adherence)]
+row.mean <- adherence[id %in% ids.one.year & t1 < one.year,
+                      .(x = mean(ace)), by = id][, mean(x)]
+show.table(data.table(Method = c("Day-weighted (correct)", "Average rows"),
+                      ACE.Adherence = c(correct, row.mean)))
+```
+
+In the example above, row 2 lasts `r example[2, days]` day and row 3 lasts `r example[3, days]` days, yet averaging rows gives them equal weight.
+
+**Result.** The day-weighted method gives an average one-year ACE inhibitor adherence of **`r sprintf("%.1f%%", 100 * correct)`**, compared with `r sprintf("%.1f%%", 100 * row.mean)` when averaging rows.It measures the actual share of the first 365 days covered by the medicine. A new consultant should always clip intervals to the analysis window and weight medication status by the number of days in each interval.
+
+## Challenge 2: Turn repeated records into one patient-level flag
+
+**Why it is difficult.** Each patient has multiple records, but we need one result for each patient. To check whether a patient started medication within 14 days, we look for any record where the medication was available and `t1 < 14`. Using `t2 <= 14` may miss patients who started early but still had medication after day 14.
+
+```{r challenge2}
+first.bb <- adherence[bb == 1, .SD[1], by = id]
+late.starter <- first.bb[t1 > 0 & t1 < two.weeks & t2 > two.weeks][1, id]
+show.table(adherence[id == late.starter][1:4, .(t1, t2, bb)])
+
+bb.correct <- initiated.early("bb")[, mean(initiated)]
+bb.wrong <- adherence[, .(v = any(t2 <= two.weeks & bb == 1)), by = id][, mean(v)]
+show.table(data.table(Rule = c("Any medication record starts before day 14",
+                               "Medication record ends by day 14"),
+                      Percent = 100 * c(bb.correct, bb.wrong)), digits = 1)
+```
+
+This patient started a beta blocker on day `r first.bb[id == late.starter, t1]`, inside the window, but the record runs to day `r first.bb[id == late.starter, t2]`, so the `t2 <= 14` rule misses them.
+
+**Result.** The correct rule finds that **`r sprintf("%.1f%%", 100 * bb.correct)`** of patients started a beta blocker within two weeks; the `t2 <= 14` rule would report only `r sprintf("%.1f%%", 100 * bb.wrong)`. Grouping with `by = id` turns the panel data into one value per patient.The same method can also be used for ACE inhibitors and statins.
+
+## Challenge 3: One continuous medication period can span many rows
+
+**Why it is difficult.** A patient can have several consecutive records even while a medication remains on hand.One row with `statin = 1` may only show part of a continuous statin period. Consecutive records with the same medication status need to be combined before duration is measured. This idea was used in Q10 and the independent investigation.
+
+```{r challenge3}
+example.statin <- adherence[id == example.id, .(t1, t2, statin)]
+show.table(example.statin)
+
+episodes <- first.episode("statin")
+first.row.only <- adherence[statin == 1, .SD[1], by = id][, mean(t2 - t1)]
+show.table(data.table(Method = c("Collapse consecutive records", "First record only"),
+                      Mean.Statin.Days = c(mean(episodes$duration), first.row.only)), digits = 1)
+```
+
+In this example, the first statin record covers only `r example.statin[1, t2 - t1]` days, but the full continuous period lasts `r episodes[id == example.id, duration]` days. This shows why we need to combine consecutive records instead of looking at only one row.
+
+**Result.** Collapsing consecutive records gives an average first statin period of **`r round(mean(episodes$duration), 1)` days**, compared with `r round(first.row.only, 1)` days from the first record only. `rleid()` identifies consecutive runs with the same medication status, allowing the full continuous period to be measured instead of only the first record.
+
+## Key Instructions for New Consultants
+
+1. Sort the panel data by `id` and `t1` before any order-dependent calculation.
+2. For adherence, think in **days**, not rows, and define the required follow-up period before calculating.
+3. Use `by = id` to create patient-level measures, then join those measures to `baseline measurements.csv` by `id` before modeling.

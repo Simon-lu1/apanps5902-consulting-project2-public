@@ -1,0 +1,230 @@
+---
+title: "Medication Adherence:  Independent Investigation"
+author: "Fan Yang, Qingchuan Lu"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+```
+
+```{r seed}
+set.seed(41)
+```
+
+```{r libraries}
+library(data.table)
+library(DT)
+library(survival)
+library(broom)
+library(ggplot2)
+```
+
+```{r constants}
+one.year <- 365
+two.weeks <- 14
+meds <- c(ace = "ACE Inhibitors", bb = "Beta Blockers", statin = "Statins")
+med.colors <- c("ACE Inhibitors" = "#2a78d6", "Beta Blockers" = "#eb6834", "Statins" = "#1baf7a")
+covariates <- "age + gender + region + diabetes + baseline.condition"
+checkpoints <- c(30, 60, 90, 180, 365)
+```
+
+```{r functions}
+round.numerics <- function(x, digits){
+  if(is.numeric(x)){
+    x <- round(x = x, digits = digits)
+  }
+  return(x)
+}
+
+show.table <- function(dat, digits = 1){
+  datatable(as.data.table(dat)[, lapply(.SD, round.numerics, digits)],
+            rownames = FALSE, options = list(dom = "t", pageLength = 50))
+}
+
+pct <- function(x) sprintf("%.0f%%", 100 * x)
+
+# Each patient's first continuous episode on the medication, the first gap that
+# ends it, and the first refill after that gap (if any).
+medication.episodes <- function(med){
+  adherence[, {
+    start <- t1[get(med) == 1][1]
+    gap <- t1[get(med) == 0 & t1 > start][1]
+    restart <- t1[get(med) == 1 & t1 > gap][1]
+    .(start = start,
+      duration = fifelse(is.na(gap), max(t2), gap) - start,
+      had.gap = !is.na(gap),
+      days.to.restart = restart - gap)
+  }, by = id][!is.na(start)]
+}
+
+term.labels <- c("age" = "Age (per year)",
+                 "genderMale" = "Male (vs. Female)",
+                 "genderOther" = "Other gender (vs. Female)",
+                 "regionNortheast" = "Northeast (vs. Midwest)",
+                 "regionSouth" = "South (vs. Midwest)",
+                 "regionWest" = "West (vs. Midwest)",
+                 "diabetes" = "Diabetes",
+                 "baseline.conditionmoderate symptoms or light procedure" = "Moderate symptoms or light procedure (vs. major event)",
+                 "initiated" = "Filled within 2 weeks")
+```
+
+```{r load_data}
+# Look for the CSV files next to this file, in data/, or in ../data/,
+# so the code runs whichever folder the data were saved in.
+data.dir <- c(".", "data", "../data")
+data.dir <- data.dir[file.exists(file.path(data.dir, "adherence.csv"))][1]
+if(is.na(data.dir)) stop("Cannot find adherence.csv. Put the CSV files in the same folder as this file.")
+adherence <- fread(file.path(data.dir, "adherence.csv"))
+baseline <- fread(file.path(data.dir, "baseline measurements.csv"))
+```
+
+```{r explore_data, eval = FALSE}
+summary(adherence)
+summary(baseline)
+```
+
+
+```{r clean_data}
+setorder(adherence, id, t1)
+followup <- adherence[, .(followup = max(t2)), by = id]
+ids.one.year <- followup[followup >= one.year, id]
+
+initiated <- adherence[, .(ace = any(t1 < two.weeks & ace == 1),
+                           bb = any(t1 < two.weeks & bb == 1),
+                           statin = any(t1 < two.weeks & statin == 1)), by = id]
+initiated[, all.three := ace & bb & statin]
+
+episodes <- lapply(names(meds), medication.episodes)
+names(episodes) <- names(meds)
+```
+
+```{r persistence}
+# Share of patients still continuously on each medication, from their first fill.
+persistence.fits <- lapply(episodes, function(x) survfit(Surv(duration, had.gap) ~ 1, data = x))
+
+persistence.curve <- rbindlist(lapply(names(meds), function(med){
+  fit <- persistence.fits[[med]]
+  data.table(Medication = meds[[med]], Days = c(0, fit$time), Persisting = c(1, fit$surv))
+}))[Days <= one.year]
+
+persistence.table <- data.table(Medication = meds, t(sapply(persistence.fits, function(fit){
+  100 * summary(fit, times = checkpoints)$surv
+})))
+setnames(persistence.table, c("Medication", paste("Day", checkpoints)))
+
+median.persistence <- sapply(persistence.fits, function(fit) unname(summary(fit)$table["median"]))
+```
+
+```{r restarts}
+restart.table <- rbindlist(lapply(names(meds), function(med){
+  gaps <- episodes[[med]][had.gap == TRUE]
+  gaps[, .(Medication = meds[[med]],
+           Patients.With.Gap = .N,
+           Pct.Restarted.Within.7.Days = 100 * mean(!is.na(days.to.restart) & days.to.restart <= 7),
+           Pct.Restarted.Within.30.Days = 100 * mean(!is.na(days.to.restart) & days.to.restart <= 30),
+           Pct.Restarted.Within.90.Days = 100 * mean(!is.na(days.to.restart) & days.to.restart <= 90),
+           Pct.Never.Restarted = 100 * mean(is.na(days.to.restart)),
+           Median.Days.To.Restart = median(days.to.restart, na.rm = TRUE))]
+}))
+```
+
+```{r risk_factors}
+# Hazard ratios for the first gap: above 1 means the patient stops sooner.
+gap.models <- lapply(names(meds), function(med){
+  dat <- merge(merge(episodes[[med]], initiated[, .(id, initiated = get(med))], by = "id"), baseline, by = "id")
+  mod <- coxph(as.formula(paste("Surv(duration, had.gap) ~", covariates, "+ initiated")), data = dat)
+  res <- as.data.table(tidy(mod, exponentiate = TRUE))
+  res[, .(Variable = term.labels[sub("TRUE$", "", term)], HR = estimate)]
+})
+gap.hazards <- Reduce(function(x, y) merge(x, y, by = "Variable", sort = FALSE), gap.models)
+setnames(gap.hazards, c("Variable", paste("HR:", meds)))
+
+early.fill.hr <- unlist(gap.hazards[Variable == "Filled within 2 weeks", -1])
+other.hr.range <- range(unlist(gap.hazards[Variable != "Filled within 2 weeks", -1]))
+```
+
+```{r segments}
+first.year <- adherence[id %in% ids.one.year]
+first.year[, overlap := pmax(0, pmin(t2, one.year) - t1)]
+first.year.adherence <- first.year[, .(all.three = sum(overlap * (ace & bb & statin)) / one.year,
+                                       ace = sum(overlap * ace) / one.year,
+                                       bb = sum(overlap * bb) / one.year,
+                                       statin = sum(overlap * statin) / one.year), by = id]
+
+segment.dat <- merge(merge(first.year.adherence, initiated[, .(id, started.all.three = all.three)], by = "id"),
+                     baseline, by = "id")
+segment.dat[, Segment := paste0(fifelse(baseline.condition == "Major heart attack or operation",
+                                        "Major event", "Moderate event"),
+                                ", ", fifelse(started.all.three, "started all 3 in 2 weeks", "did not start all 3"))]
+
+segment.table <- segment.dat[, .(Patients = .N,
+                                 Pct.Of.Patients = 100 * .N / nrow(segment.dat),
+                                 Pct.Days.On.All.Three = 100 * mean(all.three),
+                                 ACE = 100 * mean(ace), Beta.Blocker = 100 * mean(bb), Statin = 100 * mean(statin)),
+                             by = Segment][order(Pct.Days.On.All.Three)]
+lowest.segment <- segment.table[1]
+highest.segment <- segment.table[.N]
+pct.started.all.three <- initiated[, mean(all.three)]
+```
+
+## Introduction
+
+The report showed *how much* patients take their medicines.  To help Salud design an intervention, we investigated three further questions:
+
+1. **When** do patients stop taking their medicines?
+2. After a gap, do patients **come back** on their own?
+3. **Who** should Salud focus on first?
+
+## 1. When Do Patients Stop?
+
+We followed each patient from their first fill and measured how long they stayed continuously covered (Kaplan-Meier estimate, which correctly handles patients whose records ended while still covered).
+
+```{r persistence_plot, fig.width = 8, fig.height = 4}
+ggplot(persistence.curve, aes(x = Days, y = Persisting, color = Medication)) +
+  geom_step(linewidth = 0.9) +
+  geom_vline(xintercept = c(30, 90), color = "grey75", linetype = "dashed", linewidth = 0.4) +
+  scale_color_manual(values = med.colors) +
+  scale_x_continuous(breaks = c(0, 30, 90, 180, 270, 365), limits = c(0, one.year)) +
+  scale_y_continuous(labels = function(x) paste0(100 * x, "%"), limits = c(0, 1)) +
+  labs(x = "Days since first fill", y = "Still continuously covered", color = NULL,
+       title = "Most patients have their first gap at the first or second refill") +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "top", panel.grid.minor = element_blank())
+```
+
+Half of the patients have their first gap within **`r median.persistence[["ace"]]` days** for ACE inhibitors and **`r median.persistence[["statin"]]` days** for beta blockers and statins.  By day 90, only **`r sprintf("%.0f", persistence.table[["Day 90"]][1])`%** of patients are still continuously on their ACE inhibitor, and only about `r sprintf("%.0f", min(persistence.table[["Day 365"]]))`% to `r sprintf("%.0f", max(persistence.table[["Day 365"]]))`% of patients reach one year without a gap.  The sharpest drops come right after days 30 and 90, when a 30-day or 90-day supply runs out.  **The problem is concentrated at refill time.**
+
+## 2. Do Patients Come Back After a Gap?
+
+```{r restart_table}
+show.table(restart.table[, .(Medication, Patients.With.Gap,
+                             `Back Within 7 Days (%)` = Pct.Restarted.Within.7.Days,
+                             `Back Within 30 Days (%)` = Pct.Restarted.Within.30.Days,
+                             `No Refill Before Records End (%)` = Pct.Never.Restarted,
+                             `Median Days To Refill` = Median.Days.To.Restart)])
+```
+
+Most gaps are short.  The typical gap lasts about a week, and `r sprintf("%.0f", min(restart.table$Pct.Restarted.Within.30.Days))`% to `r sprintf("%.0f", max(restart.table$Pct.Restarted.Within.30.Days))`% of patients refill within a month: they are late to the pharmacy, not choosing to stop.  About **one in five** never refills before their records end.  These two groups need different help: a reminder for the first, and a conversation about side effects, cost, or the purpose of the medicine for the second.
+
+## 3. Who Should Salud Focus On?
+
+Once patients start a medicine, their age, gender, region, diabetes, and baseline condition barely change how long they stay on it (Cox model hazard ratios between `r sprintf("%.2f", other.hr.range[1])` and `r sprintf("%.2f", other.hr.range[2])`).  What matters is starting early: patients who filled within two weeks were `r sprintf("%.0f", 100 * (1 - max(early.fill.hr)))`% to `r sprintf("%.0f", 100 * (1 - min(early.fill.hr)))`% less likely to have a gap at any given time.  The table groups patients with one year of follow-up by event severity and whether they filled **all three** medicines within two weeks, which only `r pct(pct.started.all.three)` of patients did.
+
+```{r segment_table}
+show.table(segment.table[, .(Segment, Patients, `Share of Patients (%)` = Pct.Of.Patients,
+                             `Days With All 3 On Hand (%)` = Pct.Days.On.All.Three)])
+```
+
+The largest segment, **moderate event without starting all three** (`r sprintf("%.0f", lowest.segment$Pct.Of.Patients)`% of patients), has all three medicines on hand on only **`r sprintf("%.0f", lowest.segment$Pct.Days.On.All.Three)`%** of days, compared with `r sprintf("%.0f", highest.segment$Pct.Days.On.All.Three)`% for major-event patients who started all three.  It is both the biggest and the furthest-behind group.  These are associations, so the effect of an intervention should be confirmed with a pilot.
+
+## Recommendations
+
+1. **Two-week start-up outreach.**  Flag patients who have not filled all three medicines within 14 days of diagnosis and have a pharmacist call them, starting with moderate-event patients.
+2. **Refill support.**  Send reminders before days 30 and 90 and promote automatic refills, home delivery, and 90-day supplies.
+3. **Escalate lasting gaps.**  A gap that is still open after 30 days calls for a care-manager conversation, since only about one in three of these patients refills in the following two months.
+
+## Opportunities for Further Work
+
+* Run the programs above as a **randomized pilot** to measure the actual gain in adherence and its cost.
+* Link adherence to **readmissions, repeat heart events, and cost of care** to quantify the financial return, and add **days supplied and copay** data to explain why refills are late.
