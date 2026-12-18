@@ -48,3 +48,8 @@ Team: Fan Yang, Qingchuan Lu
 3. Code review
 4. Presentation
 5. Training materials
+
+## Contributors
+
+- **Parts 1-3:** [Fan Yang](https://github.com/yang200347) and [Qingchuan Lu](https://github.com/Simon-lu1) (joint team work)
+- **Part 5:** [Qingchuan Lu](https://github.com/Simon-lu1) and [Fan Yang](https://github.com/yang200347)
