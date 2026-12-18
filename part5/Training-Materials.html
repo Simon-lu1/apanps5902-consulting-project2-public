@@ -2887,7 +2887,7 @@ show.table(data.table(Method = c(&quot;Day-weighted (correct)&quot;, &quot;Avera
 averaging rows gives them equal weight.</p>
 <p><strong>Result.</strong> The day-weighted method gives an average
 one-year ACE inhibitor adherence of <strong>59.9%</strong>, compared
-with 53.6% when averaging rows.It measures the actual share of the first
+with 53.6% when averaging rows. It measures the actual share of the first
 365 days covered by the medicine. A new consultant should always clip
 intervals to the analysis window and weight medication status by the
 number of days in each interval.</p>
@@ -2919,14 +2919,14 @@ them.</p>
 <strong>65.9%</strong> of patients started a beta blocker within two
 weeks; the <code>t2 &lt;= 14</code> rule would report only 28.8%.
 Grouping with <code>by = id</code> turns the panel data into one value
-per patient.The same method can also be used for ACE inhibitors and
+per patient. The same method can also be used for ACE inhibitors and
 statins.</p>
 </div>
 <div id="challenge-3-one-continuous-medication-period-can-span-many-rows" class="section level2">
 <h2>Challenge 3: One continuous medication period can span many
 rows</h2>
 <p><strong>Why it is difficult.</strong> A patient can have several
-consecutive records even while a medication remains on hand.One row with
+consecutive records even while a medication remains on hand. One row with
 <code>statin = 1</code> may only show part of a continuous statin
 period. Consecutive records with the same medication status need to be
 combined before duration is measured. This idea was used in Q10 and the

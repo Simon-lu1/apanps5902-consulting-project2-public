@@ -38,7 +38,7 @@ show.table(data.table(Method = c("Day-weighted (correct)", "Average rows"),
 
 In the example above, row 2 lasts 1 day and row 3 lasts 29 days, yet averaging rows gives them equal weight.
 
-**Result.** The day-weighted method gives an average one-year ACE inhibitor adherence of **59.9%**, compared with 53.6% when averaging rows.It measures the actual share of the first 365 days covered by the medicine. A new consultant should always clip intervals to the analysis window and weight medication status by the number of days in each interval.
+**Result.** The day-weighted method gives an average one-year ACE inhibitor adherence of **59.9%**, compared with 53.6% when averaging rows. It measures the actual share of the first 365 days covered by the medicine. A new consultant should always clip intervals to the analysis window and weight medication status by the number of days in each interval.
 
 ## Challenge 2: Turn repeated records into one patient-level flag
 
@@ -72,11 +72,11 @@ show.table(data.table(Rule = c("Any medication record starts before day 14",
 
 This patient started a beta blocker on day 5, inside the window, but the record runs to day 30, so the `t2 <= 14` rule misses them.
 
-**Result.** The correct rule finds that **65.9%** of patients started a beta blocker within two weeks; the `t2 <= 14` rule would report only 28.8%. Grouping with `by = id` turns the panel data into one value per patient.The same method can also be used for ACE inhibitors and statins.
+**Result.** The correct rule finds that **65.9%** of patients started a beta blocker within two weeks; the `t2 <= 14` rule would report only 28.8%. Grouping with `by = id` turns the panel data into one value per patient. The same method can also be used for ACE inhibitors and statins.
 
 ## Challenge 3: One continuous medication period can span many rows
 
-**Why it is difficult.** A patient can have several consecutive records even while a medication remains on hand.One row with `statin = 1` may only show part of a continuous statin period. Consecutive records with the same medication status need to be combined before duration is measured. This idea was used in Q10 and the independent investigation.
+**Why it is difficult.** A patient can have several consecutive records even while a medication remains on hand. One row with `statin = 1` may only show part of a continuous statin period. Consecutive records with the same medication status need to be combined before duration is measured. This idea was used in Q10 and the independent investigation.
 
 ``` r
 example.statin <- adherence[id == example.id, .(t1, t2, statin)]
